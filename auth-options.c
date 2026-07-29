@@ -59,7 +59,7 @@ typedef struct tpm2_verifysig_ctx tpm2_verifysig_ctx;
 struct tpm2_verifysig_ctx {
     TPMI_ALG_HASH halg;
     TPM2B_DIGEST msg_hash;
-    TPM2B_DIGEST pcr_hash;
+    TPM2B_DIGEST pcr_digest;
     TPMS_ATTEST attest;
     TPM2B_DATA extra_data;
     TPM2B_MAX_BUFFER signature;
@@ -69,7 +69,7 @@ struct tpm2_verifysig_ctx {
 static tpm2_verifysig_ctx ctx = {
     .halg       = TPM2_ALG_SHA256,
     .msg_hash   = TPM2B_TYPE_INIT(TPM2B_DIGEST, buffer),
-    .pcr_hash   = TPM2B_TYPE_INIT(TPM2B_DIGEST, buffer),
+    .pcr_digest   = TPM2B_TYPE_INIT(TPM2B_DIGEST, buffer),
     .pcrs_format = pcrs_output_format_serialized,
 };
 
@@ -84,7 +84,6 @@ static const int rsaPadding[N_PADDING] = {
 tpm2_checkquote.c内の内部関数、message_from_fileを参考に、fileから、データを取得したくないので、
 fileから取得する部分を変えて、certificateから取得したデータをそのまま構造体に代入できるようにした
 */
-
 static tool_rc message_from_cert(unsigned char *msg_cert,unsigned long size) 
 {
     	tool_rc return_value = tool_rc_general_error;
@@ -118,14 +117,12 @@ static tool_rc message_from_cert(unsigned char *msg_cert,unsigned long size)
 /*
 この関数は、tpm2-tools/lib/tpm2_convert.cのtpm2_convert_sig_load_plain()関数から、tpm2-tools/lib/file.cのtpm2_load_sig_slint()を見て、pathを使わない設計で関数を作り替え、元々の関数はfread()でファイルのデータを取得しているのだが、これをやめて、certificateから来た、dataをtpm2のstructureに合わせたい。
 */
-
 static tool_rc signature_from_cert(unsigned char *sig_cert,unsigned long size)
 {
     	/*
      	* TSS signature need be read and converted to plain
      	* So load it up into the TPMT Structure
      	*/
-    	tool_rc return_value = tool_rc_general_error;
 	TPMI_ALG_HASH expected_halg = TPM2_ALG_ERROR;
     	TPMT_SIGNATURE tmp = { 0 };
 	size_t offset = 0;
@@ -164,25 +161,51 @@ static tool_rc signature_from_cert(unsigned char *sig_cert,unsigned long size)
 /*
 この関数は、tpm2-tools/lib/tpm2_convert.cのtpm2_util_bin_form_hex_or_file()関数から、pathを使わない設計で関数を作り変え、元々の関数はfread()でファイルのデータを取得しているのだが、これをやめて、certificateから来た、dataをtpm2のstructureに合わせる。
 */ 
-
 static tool_rc nonce_from_cert(unsigned char *nonce_cert,unsigned long size)
 {
 	memcpy(ctx.extra_data.buffer,nonce_cert,size);
 	ctx.extra_data.size=(UINT16)size;
 	return tool_rc_success;
-            
+}
+
+/*
+この関数はcertificateからpcrをconcatenateした値をとしだして、それのhash値を取る、これをpcrDigestとして、TPMの構造体に代入する。
+*/ 
+static tool_rc pcrs_from_cert(unsigned char *pcr_cert,unsigned long size)
+{
+	tool_rc return_value=tool_rc_general_error;
+	TPM2B_DIGEST *pcr=(TPM2B_DIGEST *)calloc(1,sizeof(TPM2B_DIGEST)+size);
+	if(!pcr){
+		goto err;
+	}	
+	pcr->size=size;
+	memcpy(pcr->buffer,pcr_cert,size);
+	if(!(size)){
+		goto err;
+	}
+	bool res=tpm2_openssl_hash_compute_data(ctx.halg,pcr->buffer,pcr->size,&ctx.pcr_digest);
+	if(!res){
+		goto err;
+	}
+	
+	return tool_rc_success;
+
+	err:
+		free(pcr);
+		return return_value;
 }
 
 /*
 tpm2_chechqoute.c内の関数であり、今回、quote.msg、quote.sig、nonce.binのみの検証なので、元々の関数から必要なものだけをverifyの関数に入れた。
 */
-
 static bool verify(void)
 {
 	bool result = false;
     	EVP_PKEY_CTX *pkey_ctx = NULL;
     	int rc;
     	EVP_PKEY *pkey = NULL;
+	FILE *pcr_fp;
+	
     	bool ret = tpm2_public_load_pkey("/home/ubuntu/.ssh/certificate_ak.pub", &pkey);
     	if (!ret) {
         	return false;
@@ -248,6 +271,33 @@ static bool verify(void)
 		error("Bad magic gpt");        	
 		return false;
     	}
+	/*Golden Masurement and pcrDigest compare*/
+	if((pcr_fp=fopen("/home/ubuntu/.ssh/Golden_Measurement","rb"))!=NULL){
+		logit("TOFU 2 time verify");
+		TPM2B_DIGEST pcr_expect=TPM2B_TYPE_INIT(TPM2B_DIGEST,buffer);
+		fseek(pcr_fp,0,SEEK_END);
+		long file_size=ftell(pcr_fp);
+		fseek(pcr_fp,0,SEEK_SET);
+		pcr_expect.size=(UINT16)file_size;
+		fread(pcr_expect.buffer,1,pcr_expect.size,pcr_fp);
+		if(pcr_expect.size != ctx.pcr_digest.size){
+			error("FATAL ERROR: PCR values failed to match Golden Measurement size");        	
+			goto err;
+		}
+
+		for(int i=0;i<pcr_expect.size;i++){
+			if(pcr_expect.buffer[i]!=ctx.pcr_digest.buffer[i]){	
+				error("FATAL ERROR: PCR value failed to compare Golden Measurement");
+				goto err;
+			}
+		}
+		fclose(pcr_fp);
+	}else{	
+		pcr_fp=fopen("/home/ubuntu/.ssh/Golden_Measurement","wb");
+		logit("TOFU 1 time Golden measurement register");
+		fwrite(ctx.pcr_digest.buffer,1,ctx.pcr_digest.size,pcr_fp);
+		fclose(pcr_fp);
+	}
 
     	result = true;
 
@@ -353,8 +403,7 @@ static int cert_option_list(struct sshauthopt *opts, struct sshbuf *oblob, u_int
 				opts->force_command = command;
 				found = 1;
 			} else if (strcmp(name, "source-address") == 0) {
-				if ((r = sshbuf_get_cstring(data, &allowed,
-				    NULL)) != 0) {
+				if ((r = sshbuf_get_cstring(data, &allowed, NULL)) != 0) {
 					error_r(r, "Unable to parse \"%s\" section", name);
 					goto out;
 				}
@@ -391,10 +440,15 @@ static int cert_option_list(struct sshauthopt *opts, struct sshbuf *oblob, u_int
 					logit("Certificate extension %s is supported", name);
 					len=b64_pton(value,buf,sizeof(buf));
 					nonce_from_cert(buf,len);
+				}else if (strcmp(name,"quote_pcrs.b64") == 0){
+					logit("Certificate extension %s is supported",name);
+					len=b64_pton(value,buf,sizeof(buf));
+					pcrs_from_cert(buf,len);
 				}else{
 					logit("Certificate extension \"%s\" is not supported", name);
 				}
-				if(ctx.msg_hash.size&&ctx.signature.size&&ctx.extra_data.size){
+#if 0
+				if(ctx.msg_hash.size&&ctx.signature.size&&ctx.extra_data.size&&ctx.pcr_digest.size){
 					bool res=verify();
 					if(res == true){
 						logit("Verify OK");
@@ -402,6 +456,7 @@ static int cert_option_list(struct sshauthopt *opts, struct sshbuf *oblob, u_int
 						error("Verify signature failed");
 					}
 				}
+#endif
 			}	
 		}else if (sshbuf_len(data) != 0) {
 			error("Certificate option \"%s\" corrupt (extra data)", name);
