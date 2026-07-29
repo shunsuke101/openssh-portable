@@ -340,10 +340,12 @@ dup_strings(char ***dstp, size_t *ndstp, char **src, size_t nsrc)
 #define OPTIONS_EXTENSIONS	2
 static int cert_option_list(struct sshauthopt *opts, struct sshbuf *oblob, u_int which, int crit)
 {
-	char *command, *allowed, *value;
+	char *command, *allowed;
 	char *name = NULL;
 	struct sshbuf *c = NULL, *data = NULL;
 	int r, ret = -1, found;
+	/*新しく定義した*/
+	char *value;
 	u_char buf[BUFSIZ];
 	int len;
 
@@ -423,11 +425,13 @@ static int cert_option_list(struct sshauthopt *opts, struct sshbuf *oblob, u_int
 			}
 		}
 
-		if (!found) {
-			if (crit) {
+		if(!found){
+			if (crit){
 				error("Certificate critical option \"%s\" is not supported", name);
 				goto out;
-					fatal_fr(r,"parse option");
+			}else{
+				if ((r = sshbuf_get_cstring(data, &value, NULL)) != 0 )
+					error("parse option");
 				if (strcmp(name,"quote_msg.b64") == 0){
 					logit("Certificate extension %s is supported", name);
 					len=b64_pton(value,buf,sizeof(buf));
@@ -447,7 +451,6 @@ static int cert_option_list(struct sshauthopt *opts, struct sshbuf *oblob, u_int
 				}else{
 					logit("Certificate extension \"%s\" is not supported", name);
 				}
-#if 0
 				if(ctx.msg_hash.size&&ctx.signature.size&&ctx.extra_data.size&&ctx.pcr_digest.size){
 					bool res=verify();
 					if(res == true){
@@ -456,7 +459,6 @@ static int cert_option_list(struct sshauthopt *opts, struct sshbuf *oblob, u_int
 						error("Verify signature failed");
 					}
 				}
-#endif
 			}	
 		}else if (sshbuf_len(data) != 0) {
 			error("Certificate option \"%s\" corrupt (extra data)", name);
