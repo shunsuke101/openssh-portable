@@ -360,6 +360,8 @@ clean:	regressclean
 	rm -f regress/misc/sk-dummy/*.lo
 	rm -f regress/misc/ssh-verify-attestation/ssh-verify-attestation$(EXEEXT)
 	rm -f regress/misc/ssh-verify-attestation/*.o
+	rm -f regress/misc/ssh-verify-platform-attestation/ssh-verify-platform-attestation$(EXEEXT)
+	rm -f regress/misc/ssh-verify-platform-attestation/*.o
 	(cd openbsd-compat && $(MAKE) clean)
 
 distclean:	regressclean
@@ -404,6 +406,8 @@ distclean:	regressclean
 	rm -f regress/misc/sk-dummy/sk-dummy.so
 	rm -f regress/misc/ssh-verify-attestation/ssh-verify-attestation$(EXEEXT)
 	rm -f regress/misc/ssh-verify-attestation/*.o
+	rm -f regress/misc/ssh-verify-platform-attestation/ssh-verify-platform-attestation$(EXEEXT)
+	rm -f regress/misc/ssh-verify-platform-attestation/*.o
 	(cd openbsd-compat && $(MAKE) distclean)
 	if test -d pkg ; then \
 		rm -fr pkg ; \
@@ -806,6 +810,23 @@ ssh-verify-attestation: regress/misc/ssh-verify-attestation/ssh-verify-attestati
 
 regress/misc/ssh-verify-attestation/ssh-verify-attestation$(EXEEXT): $(LIBCOMPAT) libssh.a $(SSH_VERIFY_ATTESTATION_OBJS)
 	$(LD) -o $@ $(SSH_VERIFY_ATTESTATION_OBJS) $(LDFLAGS) -lssh -lopenbsd-compat $(LIBS) $(CHANNELLIBS) $(LIBFIDO2)
+
+#ssh-verify-platform-attestationの内容を追加
+SSH_VERIFY_PLATFORM_ATTESTATION_OBJS=\
+	regress/misc/ssh-verify-platform-attestation/ssh-verify-platform-attestation.o \
+	sshsig.o ssh-pkcs11.o $(SKOBJS)
+TPMLDFLAGS=-Ltpm2-tools/lib
+
+ssh-verify-platform-attestation: regress/misc/ssh-verify-platform-attestation/ssh-verify-platform-attestation$(EXEEXT)
+
+regress/misc/ssh-verify-platform-attestation/ssh-verify-platform-attestation.o: \
+    regress/misc/ssh-verify-platform-attestation/ssh-verify-platform-attestation.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(TPM2_CPPFLAGS) -c $< -o $@
+
+regress/misc/ssh-verify-platform-attestation/ssh-verify-platform-attestation$(EXEEXT):\
+    $(LIBCOMPAT) libssh.a $(SSH_VERIFY_PLATFORM_ATTESTATION_OBJS) $(TPM2TOOLS_LIB)
+	$(LD) -o $@ $(SSH_VERIFY_PLATFORM_ATTESTATION_OBJS) $(LDFLAGS) $(TPMLDFLAGS) \
+	  -lssh -lopenbsd-compat -lcommon $(LIBS) $(CHANNELLIBS) $(TSS2_LIBS)
 
 
 regress-binaries: regress-prep $(LIBCOMPAT) \
