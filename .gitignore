@@ -36,6 +36,8 @@ sshd-auth
 !regress/misc/**/Makefile
 !regress/unittests/**/Makefile
 tags
+CLAUDE.md
+regress/misc/ssh-verify-platform-attestation/ssh-verify-platform-attestation
 
 # Ignored on main branch
 config.h.in
