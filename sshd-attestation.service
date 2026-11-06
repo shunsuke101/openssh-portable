@@ -8,7 +8,7 @@ ConditionPathExists=!/etc/ssh/sshd_not_to_be_run
 EnvironmentFile=-/etc/default/ssh
 ExecStartPre=/usr/local/sbin/sshd -t -f /usr/local/etc/sshd_config
 ExecStart=/usr/local/sbin/sshd -D $SSHD_OPTS -f /usr/local/etc/sshd_config
-ExecReload=/usr/sbin/sshd -t -f /usr/local/etc/sshd_config
+ExecReload=/usr/local/sbin/sshd -t -f /usr/local/etc/sshd_config
 ExecReload=/bin/kill -HUP $MAINPID
 KillMode=process
 Restart=on-failure
@@ -19,4 +19,3 @@ RuntimeDirectoryMode=0755
 
 [Install]
 WantedBy=multi-user.target
-Alias=sshd.service
