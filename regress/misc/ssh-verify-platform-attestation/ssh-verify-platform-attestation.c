@@ -16,68 +16,32 @@ ssh-verify-platform-attestationの処理
 #include "includes.h"
 
 #include <sys/types.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
 
-#ifdef WITH_OPENSSL
-#include "openbsd-compat/openssl-compat.h"
-#include <openssl/bn.h>
-#include <openssl/evp.h>
-#include <openssl/pem.h>
-#endif
-
-#include <stdint.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <paths.h>
-#include <pwd.h>
-#include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#include <limits.h>
-#include <locale.h>
-#include <time.h>
-#include <stdbool.h>
+
+#include <openssl/evp.h>
+#include <openssl/rsa.h>
 
 #include "xmalloc.h"
 #include "sshkey.h"
-#include "authfile.h"
 #include "sshbuf.h"
-#include "pathnames.h"
 #include "log.h"
 #include "misc.h"
-#include "match.h"
-#include "hostfile.h"
-#include "dns.h"
-#include "ssh.h"
-#include "ssh2.h"
-#include "ssherr.h"
-#include "atomicio.h"
-#include "krl.h"
-#include "digest.h"
-#include "utf8.h"
-#include "authfd.h"
-#include "sshsig.h"
-#include "ssh-sk.h"
-#include "sk-api.h" /* XXX for SSH_SK_USER_PRESENCE_REQD; remove */
-#include "cipher.h"
 
-/*tpm2-tools headerfile add*/
-#include "files.h"                          
-#include "log.h"                                                 
-#include "tpm2_alg_util.h"                                  
-#include "tpm2_convert.h"                                
-#include "tpm2_openssl.h"                                        
-#include "tpm2_tool_output.h"                                     
-#include "tpm2_eventlog.h"
-#include "tpm2_util.h"                                       
-
-/*tss2 headerfile add*/
+/* tpm2-tss（tpm2-tools のヘッダが TSS2_RC などを使うので先に置く） */
 #include <tss2/tss2_common.h>
+#include <tss2/tss2_tpm2_types.h>
 #include <tss2/tss2_mu.h>
+
+/* tpm2-tools (tpm2-tools/lib) */
+#include "tool_rc.h"
+#include "files.h"
+#include "tpm2_convert.h"
+#include "tpm2_openssl.h"
+#include "tpm2_util.h"
 
 /* argv0 */
 extern char *__progname;
@@ -170,7 +134,6 @@ static tool_rc signature_from_cert(unsigned char *sig_cert,unsigned long size)
 	if (rc != TSS2_RC_SUCCESS) {
         	/* plain signatures are just used as is */
         	expected_halg = TPM2_ALG_NULL;
-
         	ctx.signature.size = sizeof(ctx.signature.buffer);
         	/*return files_load_bytes_from_path(path, ctx.signature->buffer, &ctx.signature->size);*/
     	}
@@ -235,8 +198,7 @@ static tool_rc pcrs_from_cert(unsigned char *pcr_cert,unsigned long size)
 
 }
 
-static bool verify()
-{
+static bool verify(){
 	bool result = false;
     	EVP_PKEY_CTX *pkey_ctx = NULL;
     	int rc;
@@ -245,7 +207,7 @@ static bool verify()
     	EVP_PKEY *pkey = NULL;
     	bool ret = tpm2_public_load_pkey("/home/lab-student/.ssh/certificate_ak.pub", &pkey);
     	if (!ret) {
-        	return false;
+        	return result;
     	}
 
     	for (int i = 0; i < N_PADDING; i++) {
@@ -304,7 +266,7 @@ static bool verify()
     	/* magic*/
     	if (ctx.attest.magic != TPM2_GENERATED_VALUE) {
 		error("Bad magic gpt");        	
-		return false;
+		goto err;
     	}
 
 	/*quoteのpcrDigestと、certificateのpcrから計算したdigestを比べる*/
@@ -324,13 +286,13 @@ static bool verify()
 		fread(golden_measure.buffer,1,golden_measure.size,pcr_fp);
 		if(golden_measure.size != ctx.pcr_digest.size){
 			error("FATAL ERROR: PCR values failed to match Golden Measurement size\n");        	
-			return false;
+			goto err;
 		}
 
 		for(int i=0;i<golden_measure.size;i++){
 			if(golden_measure.buffer[i]!=ctx.pcr_digest.buffer[i]){	
 				error("FATAL ERROR: PCR value failed to compare Golden Measurement\n");
-				return false;
+				goto err;
 			}
 		}
 		fclose(pcr_fp);
@@ -343,16 +305,18 @@ static bool verify()
 
     	result = true;
 
-	err:
-    		EVP_PKEY_free(pkey);
-    		EVP_PKEY_CTX_free(pkey_ctx);
-    		return result;
+err:
+	EVP_PKEY_free(pkey);
+    	EVP_PKEY_CTX_free(pkey_ctx);
+
+    	return result;
 }
 
 /*
-sshdが渡す%t（鍵の種類）と%k（base64のcertificate）から、certificateを読む。
+sshdが渡す%t（鍵の種類）と%k（base64のcertificate）から、certificateを読む
+sshkeyをreturnする
 */
-static struct sshkey *parse_cert(const char *keytype, const char *certbase64)
+static struct sshkey *create_cert(const char *keytype, const char *certbase64)
 {
 	struct sshkey *key;
 	char *line, *cp;
@@ -386,8 +350,10 @@ static struct sshbuf *get_cert_extension(const struct sshkey *key, const char *n
 	char *ext_name = NULL, *value = NULL;
 	int r, found = 0;
 
-	if ((exts = sshbuf_fromb(key->cert->extensions)) == NULL)
+	if ((exts = sshbuf_fromb(key->cert->extensions)) == NULL){
 		fatal_f("sshbuf_fromb failed");
+		goto out;
+	}
 	while (sshbuf_len(exts) != 0) {
 		free(ext_name);
 		ext_name = NULL;
@@ -412,7 +378,6 @@ static struct sshbuf *get_cert_extension(const struct sshkey *key, const char *n
 			sshbuf_free(decoded);
 			decoded = NULL;
 		}
-		break;
 	}
 	if (!found)
 		error("Extension \"%s\" not found", name);
@@ -449,7 +414,7 @@ int main(int argc,char *argv[])
 	certbase64=argv[3];
 
 	/*証明書全体を取得し、user certificateをdecodeする*/
-	if ((key = parse_cert(keytype, certbase64)) == NULL)
+	if ((key = create_cert(keytype, certbase64)) == NULL)
 		exit(1);
 
 	/*拡張フィールドを取得、quote.msgとquote.sig、nonce.bin、quote.pcrsを取得する*/
