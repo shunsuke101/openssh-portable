@@ -1,17 +1,10 @@
 /*
 usage 
 AuthorizedPrincipalsCommand ssh-verify-platform-attestation %u %t %k
-AuthorizedPrincipalsCommandUser ubuntu
+AuthorizedPrincipalsCommandUser loginするusername
 TrustedUserCAKeys /local/etc/ca.pub
 
 serverに事前にProvisionされててほしいもの、ca.key.pub,certificate_ak.pub,
-
-ssh-verify-platform-attestationの処理
-1.証明書全体の取得と、user certificateをdecodeする。
-2.extension fieldの値を取得し、そのあたいをtpmの構造体に格納する。
-3.attestaion public keyによって署名を検証し、初回のpcrの値を信用し、RIMとする
-4.この検証が成功したときに、principal 名を出力し、exit(0)で終了する。この検証が失敗した時に、error logを出力してexit(1)で終了する。
-どこでも動くように、.sshに設定すればいいようにしたい。
 */
 #include "includes.h"
 
@@ -31,7 +24,7 @@ ssh-verify-platform-attestationの処理
 #include "log.h"
 #include "misc.h"
 
-/* tpm2-tss（tpm2-tools のヘッダが TSS2_RC などを使うので先に置く） */
+/* tpm2-tssヘッダーファイル */
 #include <tss2/tss2_common.h>
 #include <tss2/tss2_tpm2_types.h>
 #include <tss2/tss2_mu.h>
@@ -72,7 +65,7 @@ static const int rsaPadding[N_PADDING] = {
     RSA_PKCS1_PSS_PADDING
 };
 
-/*certificateの拡張フィールドの名前（ssh-keygen -O extension:名前=値 で入れたもの）*/
+/*certificateの拡張フィールドの名前*/
 #define EXT_QUOTE_MSG	"quote_msg.b64"
 #define EXT_QUOTE_SIG	"quote_sig.b64"
 #define EXT_NONCE_BIN	"nonce_bin.b64"
@@ -80,8 +73,7 @@ static const int rsaPadding[N_PADDING] = {
 
 
 /*
-tpm2_checkquote.c内の内部関数、message_from_fileを参考に、fileから、データを取得したくないので、
-fileから取得する部分を変えて、certificateから取得したデータをそのまま構造体に代入できるようにする
+証明書からquote.msgをTPMの構造体に代入する関数
 */
 static tool_rc message_from_cert(unsigned char *msg_cert,unsigned long size) 
 {
@@ -114,7 +106,7 @@ static tool_rc message_from_cert(unsigned char *msg_cert,unsigned long size)
 }
 
 /*
-この関数は、tpm2-tools/lib/tpm2_convert.cのtpm2_convert_sig_load_plain()関数から、tpm2-tools/lib/file.cのtpm2_load_sig_slint()を見て、pathを使わない設計で、fread()でファイルのデータを取得しているのだが、これをやめて、certificateから来た、dataをtpm2のstructureに合わせたい。
+証明書からquote.sigをTPMの構造体に代入する関数
 */
 static tool_rc signature_from_cert(unsigned char *sig_cert,unsigned long size)
 {
@@ -159,7 +151,7 @@ static tool_rc signature_from_cert(unsigned char *sig_cert,unsigned long size)
 }
 
 /*
-この関数は、tpm2-tools/lib/tpm2_convert.cのtpm2_util_bin_form_hex_or_file()関数から、pathを使わない設計で、fread()でファイルのデータを取得しているのだが、これをやめて、certificateから来た、dataをtpm2のstructureに合わせたい。
+証明書からnonce.binをTPMの構造体に代入する関数
 */ 
 static tool_rc nonce_from_cert(unsigned char *nonce_cert,unsigned long size)
 {
@@ -277,7 +269,6 @@ static bool verify(){
 
 	/*Golden Masurement and pcrDigest compare*/
 	if((pcr_fp=fopen("/home/lab-student/.ssh/Golden_Measurement","rb"))!=NULL){
-		//logit("TOFU 2 time verify start\n");
 		TPM2B_DIGEST golden_measure=TPM2B_TYPE_INIT(TPM2B_DIGEST,buffer);
 		fseek(pcr_fp,0,SEEK_END);
 		long file_size=ftell(pcr_fp);
@@ -298,7 +289,7 @@ static bool verify(){
 		fclose(pcr_fp);
 	}else{	
 		pcr_fp=fopen("/home/lab-student/.ssh/Golden_Measurement","wb");
-		//logit("TOFU 1 time Golden measurement register");
+		logit("Golden measurement register");
 		fwrite(ctx.pcr_digest.buffer,1,ctx.pcr_digest.size,pcr_fp);
 		fclose(pcr_fp);
 	}
